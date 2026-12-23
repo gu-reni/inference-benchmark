@@ -98,11 +98,35 @@ function download(){
   a.download='resnet18-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 onBeforeUnmount(()=>{selection++;cancel();release()})
+
+const reportDialog=ref(null), report=ref(null), reportError=ref(false), scope=ref('inference')
+const reportUrl=new URL('resnet18-100.json',base).href
+const quantiles=[['p50_ms','P50'],['p95_ms','P95'],['p99_ms','P99'],['mean_ms','均值']]
+const maxLatency=computed(()=>report.value ? Math.max(...engines.flatMap(e=>
+  quantiles.map(([q])=>report.value.stats[e.id][scope.value][q]))) : 1)
+async function showReport(){
+  if(!reportDialog.value.open)reportDialog.value.showModal()
+  if(report.value)return
+  reportError.value=false
+  try{
+    const response=await fetch(reportUrl,{signal:AbortSignal.timeout(10000),cache:'no-cache'})
+    if(!response.ok)throw Error()
+    const data=await response.json()
+    if(data.schema!==2||data.count!==100||data.samples?.length!==data.count||
+      !Number.isFinite(data.max_probability_delta)||
+      !engines.every(e=>['inference','http'].every(k=>quantiles.every(([q])=>{
+        const n=data.stats?.[e.id]?.[k]?.[q]
+        return Number.isFinite(n)&&n>0
+      }))))throw Error()
+    report.value=data
+  }catch{reportError.value=true}
+}
 </script>
 
 <template>
 <header><nav>
   <strong><svg class="logo" width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#3847f2"/><path d="M8 21V15m5 12V9m5 15V12m5 15V9m5 12V15" stroke="#fff" stroke-width="2.7" stroke-linecap="round"/></svg>Inference Lab</strong>
+  <button id="reportButton" aria-haspopup="dialog" @click="showReport"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3v14h14M7 13v-3m4 3V5m4 8V8"/></svg>基准报告</button>
   <a href="https://project.djz.asia/"><svg  width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg> 项目导航</a>
 </nav></header>
 <main>
@@ -169,4 +193,32 @@ onBeforeUnmount(()=>{selection++;cancel();release()})
     </section>
   </div>
 </main>
+<dialog id="bench" ref="reportDialog" aria-labelledby="benchTitle">
+  <div class="benchHead">
+    <div><div class="eyebrow">RESNET18　/　CPU</div><h2 id="benchTitle">100 轮推理基准报告</h2></div>
+    <button id="dismiss" aria-label="关闭报告" @click="reportDialog.close()">×</button>
+  </div>
+  <div v-if="reportError" role="alert">报告暂时无法加载。<button @click="showReport">重新加载</button></div>
+  <div v-else-if="!report" role="status">正在读取样本…</div>
+  <template v-else>
+    <p class="benchSub">{{report.started_utc.slice(0,10)}} · 固定示例图片 · 服务器本机采样</p>
+    <div class="benchTools">
+      <div class="keys"><span v-for="e in engines" :key="e.id" :class="e.id">{{e.name}}</span></div>
+      <div class="switch"><button v-for="(label,key) in {inference:'模型耗时',http:'本机 HTTP'}" :key="key" :aria-pressed="scope===key" @click="scope=key">{{label}}</button></div>
+    </div>
+    <div class="benchGraph">
+      <div class="benchRow" v-for="[key,label] in quantiles" :key="key">
+        <b>{{label}}</b>
+        <div><div v-for="e in engines" :key="e.id" class="barRow" :class="e.id">
+          <i aria-hidden="true"><i :style="{width:100*report.stats[e.id][scope][key]/maxLatency+'%'}"></i></i>
+          <code :aria-label="e.name+' '+report.stats[e.id][scope][key].toFixed(2)+' 毫秒'">{{report.stats[e.id][scope][key].toFixed(2)}} ms</code>
+        </div></div>
+      </div>
+    </div>
+    <p class="benchSub">{{scope==='inference'?'模型耗时只计前向计算。':'本机 HTTP 包括请求传输、预处理、推理与响应读取。'}}P95 表示 100 次测量中至少 95 次耗时不超过该值。数值越低越快。</p>
+    <div class="accuracy"><b>100 / 100 轮 Top‑5 排序一致</b><span>最大概率绝对差 {{report.max_probability_delta.toExponential(2)}}</span></div>
+    <p class="benchSub">各预热 {{report.warmup}} 次，再交替先后顺序串行测量，每轮间隔 {{report.interval_s}} 秒。两端 CPU 配额均为 0.8 核。结果仅代表这张图和本次部署，不能推算公网吞吐量。</p>
+    <div class="benchBottom"><span>ONNX Runtime 1.15.1 · PyTorch 2.4.1 CPU</span><a :href="reportUrl" download="resnet18-100.json">下载原始样本 ↓</a></div>
+  </template>
+</dialog>
 </template>

@@ -5,11 +5,52 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
+def test_report(page, output=None):
+    page.route("**/resnet18-100.json", lambda route: route.fulfill(status=503))
+    page.locator("#reportButton").click()
+    expect(page.locator("#bench [role=alert]")).to_be_visible()
+    page.unroute("**/resnet18-100.json")
+    page.get_by_text("重新加载", exact=True).click()
+    expect(page.locator(".benchRow")).to_have_count(4)
+    with page.expect_download() as info:
+        page.locator(".benchBottom a").click()
+    raw = json.loads(info.value.path().read_text(encoding="utf8"))
+    assert len(raw["samples"]) == raw["count"] == 100
+    for i, pair in enumerate(raw["samples"]):
+        assert pair["first"] == ("python" if i%2 else "cpp")
+        assert pair["cpp"]["indices"] == pair["python"]["indices"]
+        assert max(abs(a-b) for a,b in zip(pair["cpp"]["probabilities"],
+                                           pair["python"]["probabilities"])) <= 1e-4
+    for scope in ["inference", "http"]:
+        if scope == "http":
+            page.get_by_text("本机 HTTP", exact=True).click()
+        for name in ("cpp", "python"):
+            values = sorted(row[name][scope+"_us"] for row in raw["samples"])
+            expected = [values[49], values[94], values[98], sum(values)/100]
+            texts = page.locator(".barRow."+name+" code").all_text_contents()
+            assert len(texts) == 4
+            for text, value in zip(texts, expected):
+                assert abs(float(text.split()[0])-value/1000) <= .00501
+        if scope == "inference":
+            for w in (1440, 390, 320):
+                page.set_viewport_size({"width": w, "height": 940})
+                assert page.locator("#bench").evaluate("e=>e.scrollWidth<=e.clientWidth")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                if output and w!=320:
+                    output.mkdir(exist_ok=True,parents=True)
+                    page.screenshot(path=output/f"report-{w}.png")
+    page.keyboard.press("Escape")
+    expect(page.locator("#bench")).to_be_hidden()
+    page.set_viewport_size({"width":1280,"height":920})
+    print("PASS: report, retry, JSON, percentiles, responsive, Escape")
+
+
 def test_page(browser, url, image, output):
     page = browser.new_page(viewport={"width": 1280, "height": 920})
     page.set_default_timeout(35000)
     url = url.rstrip("/") + "/"
     page.goto(url)
+    test_report(page, output)
     for engine in ("cpp", "python"):
         for body in (b"", b"not an image"):
             res = page.request.post(url + "api/" + engine + "/inference", data=body)
