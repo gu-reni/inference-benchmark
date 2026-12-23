@@ -1,6 +1,7 @@
 #include "inference_engine.h"
 #include <iostream>
-#include <cassert>
+#include <opencv2/dnn.hpp>
+#include <opencv2/imgproc.hpp>
 #include <thread>
 #include <algorithm>
 #include <numeric>
@@ -30,7 +31,7 @@ InferenceEngine::InferenceEngine(const std::string& model_path)
     }
 }
 
-std::tuple<std::vector<float>, std::vector<int>, long long> InferenceEngine::infer(const cv::Mat& img) {
+Classification InferenceEngine::infer(const cv::Mat& img) {
     cv::Mat resized, float_img, rgb_img, blob;
     cv::resize(img, resized, cv::Size(input_width, input_height));
     resized.convertTo(float_img, CV_32FC3, 1.0 / 255.0);
@@ -63,7 +64,7 @@ std::tuple<std::vector<float>, std::vector<int>, long long> InferenceEngine::inf
     );
     
     std::vector<Ort::Value> output_tensors;
-    auto start = std::chrono::high_resolution_clock::now();
+    auto start = std::chrono::steady_clock::now();
     
     try {
         output_tensors = session.Run(
@@ -76,24 +77,9 @@ std::tuple<std::vector<float>, std::vector<int>, long long> InferenceEngine::inf
         throw;
     }
     
-    auto end = std::chrono::high_resolution_clock::now();
+    auto end = std::chrono::steady_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
     
     float* output_data = output_tensors[0].GetTensorMutableData<float>();
-    auto output_shape = output_tensors[0].GetTensorTypeAndShapeInfo().GetShape();
-    size_t output_count = output_shape[1];
-    
-    std::vector<float> results(output_data, output_data + output_count);
-    std::vector<int> indices(results.size());
-    std::iota(indices.begin(), indices.end(), 0);
-    std::partial_sort(indices.begin(), indices.begin() + 5, indices.end(),
-                      [&](int a, int b) { return results[a] > results[b]; });
-    
-    std::vector<int> top5_indices(indices.begin(), indices.begin() + 5);
-    std::vector<float> top5_values;
-    for (int idx : top5_indices) {
-        top5_values.push_back(results[idx]);
-    }
-    
-    return {top5_values, top5_indices, duration};
+    return classify(output_data, output_tensors[0].GetTensorTypeAndShapeInfo().GetElementCount(), duration);
 }

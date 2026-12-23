@@ -1,4 +1,4 @@
-FROM docker.m.daocloud.io/library/python:3.9-slim
+FROM docker.m.daocloud.io/library/python:3.11-slim
 
 WORKDIR /app
 
@@ -19,18 +19,11 @@ RUN if [ -f /etc/apt/sources.list ]; then \
 ENV PIP_DEFAULT_TIMEOUT=300 \
     PIP_RETRIES=10
 
-RUN pip install --no-cache-dir \
-        -i https://mirrors.aliyun.com/pypi/simple/ \
-        flask==2.3.0 \
-        opencv-python-headless==4.8.0.74 \
-        numpy==1.24.0 \
-    && pip install --no-cache-dir \
-        -i https://pypi.tuna.tsinghua.edu.cn/simple \
-        torch>=2.0.0 \
-        torchvision>=0.15.0
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 
 EXPOSE 8081
 
-CMD ["python", "app.py"]
+CMD ["python", "-m", "waitress", "--listen=0.0.0.0:8081", "--threads=1", "--max-request-body-size=10485760", "app:app"]

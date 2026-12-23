@@ -1,184 +1,43 @@
+# ResNet18 · 双后端推理对比
 
----
+[在线体验](https://project.djz.asia/inference/) · [对照测试脚本](scripts/compare.py) · [前端交互测试](scripts/check_ui.py)
 
-# 🚀 C++ 高性能推理服务：ONNX Runtime vs PyTorch 性能对比
+上传同一张图，分别调用 C++ / ONNX Runtime 与 Python / PyTorch。先核对 Top‑5 类别、顺序和概率差，再比较模型计算耗时和用户实际等待时间。页面可导出本次结果，单侧失败时可单独重试。
 
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![C++](https://img.shields.io/badge/C%2B%2B-17-blue)](https://en.cppreference.com/w/)
-[![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-1.15.1-orange)](https://onnxruntime.ai/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0-red)](https://pytorch.org/)
-[![Vue](https://img.shields.io/badge/Vue-3.3-green)](https://vuejs.org/)
-[![Docker](https://img.shields.io/badge/Docker-29.4.0-blue)](https://www.docker.com/)
+![示例图片在两套推理服务的对照结果](docs/preview.png)
 
-一个用于量化对比 C++ 与 Python 在 AI 推理场景下性能差异的生产级项目。通过相同的 ResNet18 模型、相同的预处理流程，在同一台服务器上分别运行 C++ + ONNX Runtime 和 Python + PyTorch 推理服务，并由 Vue.js 前端直观展示延迟、吞吐、内存占用等关键指标。
+## 请求路径与计时
 
-## 📊 实测性能数据
+| 层次 | 实现 | 观察内容 |
+| --- | --- | --- |
+| [Vue 页面](frontend/src/App.vue) | 同一份图片发送到两个接口 | 本次请求的端到端耗时、分类结果及差异 |
+| [Nginx](nginx/nginx.conf) | 同源转发 `/api/cpp/inference` 和 `/api/python/inference` | 分隔两个后端，支持子路径部署 |
+| [C++17](cpp-backend/src/inference_engine.cpp) | OpenCV、ONNX Runtime 1.15.1、ResNet18 ONNX | 模型执行耗时 |
+| [Python](python-backend/app.py) | OpenCV、PyTorch、ResNet18 ImageNet V1 | 模型执行耗时 |
 
-| 指标 | C++ (ONNX Runtime) | Python (PyTorch) | 加速比 / 优化幅度 |
-| :--- | :--- | :--- | :--- |
-| 平均推理延迟 | **62.5 ms** | **179.4 ms** | **2.87x** |
-| P50 延迟 | 62.3 ms | 180.9 ms | 2.90x |
-| P99 延迟 | 70.1 ms | 189.3 ms | 2.70x |
-| 内存占用 (RSS) | **249.5 MiB** | **441.3 MiB** | **43% ↓** |
-| 吞吐量 (QPS) | 11.8 | 4.1 | 2.87x |
-| 镜像体积¹ | 436 MB | 11.7 GB | 96% ↓ |
+框架、运行时和 HTTP 服务栈都不同，差异不能单独归因于编程语言。页面的一次测量不代表吞吐量。示例图片在一次联调中得到相同的前五个类别索引 `[258, 270, 261, 259, 257]`，最大概率绝对差约 `1.01 × 10⁻⁶`。这只验证该样本，两端的整体准确率仍需数据集评估。
 
-> **测试环境**：Intel Xeon Platinum 8269CY @ 2.50GHz（2 核），3.4GB RAM，Ubuntu 22.04.5 LTS，Docker 29.4.0，ResNet18 模型，输入尺寸 224×224，测试图片为 PyTorch Hub 示例 dog.jpg。  
-> **¹ 镜像体积**：`docker images` 显示的虚拟大小。Python 镜像因包含完整 PyTorch 及构建缓存而较大；C++ 镜像通过多阶段构建仅保留运行时必需库。
+## 本地运行
 
-## 🏛️ 系统架构
-
-```
-用户浏览器 
-                │
-                ▼
-        ┌───────────────┐
-        │  Nginx :80    │  反向代理 + 静态资源缓存
-        └───────┬───────┘
-                │
-   ┌────────────┼────────────┐
-   │ /api/cpp   │ /api/python│
-   ▼            ▼            │
-┌──────────┐ ┌──────────────┐│
-│ C++ 容器 │ │ Python 容器  ││   静态资源
-│  :8080   │ │   :8081      ││   / → 前端容器
-└──────────┘ └──────────────┘│
-   │            │             │
-   └────────────┼─────────────┘
-                ▼
-        ┌───────────────┐
-        │ Vue 前端 :8082│  Chart.js 可视化
-        └───────────────┘
-```
-
-## 🚀 快速开始
-
-### 环境要求
-
-- Docker 24.0+
-- Docker Compose 2.0+
-- 约 5GB 可用磁盘空间（用于构建镜像）
-
-### 一键部署
+使用 Linux x86‑64、Docker 和 Compose v2。C++ 端使用仓库内的 ONNX 模型和 x64 运行库。首次启动 Python 服务时需联网下载 torchvision 权重。构建还依赖 Dockerfile 中配置的镜像源。默认会发布 80、8082、8080 和 8081 端口，请在隔离开发环境中使用。
 
 ```bash
-git clone https://github.com/gu-reni/inference-benchmark.git
-cd inference-benchmark
-docker-compose up -d --build
+docker compose up -d --build
+docker compose logs -f python-backend
 ```
 
-首次构建约需 10~15 分钟。构建完成后访问：
+两端就绪后打开 http://127.0.0.1:8082/ ，点击“试用示例”。图片会发送给两套后端，公开演示请使用非敏感图片。结束后运行 `docker compose down`。
 
-- **主界面**：`http://<服务器IP>`（默认端口 80）
-- **直连前端**：`http://<服务器IP>:8082`
+## 复现实验
 
-### 手动测试推理接口
+在仓库根目录执行。最后一项需要 Python Playwright 和 Chrome。
 
 ```bash
-# C++ 服务
-curl -X POST -H "Content-Type: application/octet-stream" \
-     --data-binary @test_dog.jpg \
-     http://localhost:8080/api/inference
-
-# Python 服务
-curl -X POST -H "Content-Type: application/octet-stream" \
-     --data-binary @test_dog.jpg \
-     http://localhost:8081/api/inference
+python3 scripts/test_compare.py
+g++ -std=c++17 cpp-backend/tests/classification.cpp -o /tmp/test-classification
+/tmp/test-classification
+python3 scripts/compare.py frontend/public/sample.jpg --warmup 5 --count 100 --output run-01.json
+python3 scripts/check_ui.py frontend/public/sample.jpg --url http://127.0.0.1:8082/
 ```
 
-## 📁 项目结构
-
-```
-inference-benchmark/
-├── models/                         # ONNX 模型文件
-├── cpp-backend/                    # C++ 推理服务
-│   ├── include/                    # 头文件
-│   ├── src/                        # 源代码
-│   ├── third_party/cpp-httplib/    # HTTP 库
-│   ├── CMakeLists.txt
-│   └── Dockerfile
-├── python-backend/                 # Python 对比服务
-│   ├── app.py
-│   ├── requirements.txt
-│   └── Dockerfile
-├── frontend/                       # Vue.js 前端
-│   ├── public/                     # 静态资源（含 ImageNet 标签）
-│   ├── src/
-│   └── Dockerfile
-├── nginx/                          # Nginx 配置
-│   └── nginx.conf
-├── scripts/                        # 辅助脚本
-│   ├── export_model.py             # 导出 ONNX 模型
-│   └── benchmark_full.sh           # 自动化性能测试
-├── docker-compose.yml
-└── README.md
-```
-
-## 🔧 关键技术实现
-
-### 1. C++ 推理引擎
-
-- **零拷贝**：通过 `Ort::Value::CreateTensor` 直接复用 OpenCV Mat 内存，避免数据复制。
-- **预处理对齐**：BGR→RGB、缩放到 [0,1]、ImageNet 标准化（均值 [0.485,0.456,0.406]，标准差 [0.229,0.224,0.225]）。
-- **图优化**：启用 ONNX Runtime 全部图优化（算子融合、常量折叠）。
-- **线程调优**：`SetIntraOpNumThreads` 设置为物理核心数。
-
-### 2. Python 基准服务
-
-- Flask 提供 HTTP 接口，PyTorch 加载预训练 ResNet18。
-- 预热 10 次消除冷启动影响。
-- 预处理逻辑与 C++ 完全一致，确保公平对比。
-
-### 3. 容器化与部署
-
-- **C++ 镜像**：多阶段构建，编译阶段包含完整工具链，运行阶段仅保留 `.so` 运行时库，最终体积 436 MB。
-- **Python 镜像**：基于 `python:3.9-slim`，安装 PyTorch CPU 版及 OpenCV 等依赖。
-- **Nginx**：反向代理 API 请求，静态资源缓存 1 年，统一入口。
-
-### 4. 前端可视化
-
-- Vue 3 + Chart.js 绘制性能对比柱状图。
-- 加载标准 ImageNet 中文标签，将模型输出的 Top5 索引转换为可读类别名称。
-- 通过 Softmax 计算置信度百分比。
-
-## 📈 性能数据复现
-
-项目提供了自动化测试脚本 `scripts/benchmark_full.sh`，可一键采集所有性能指标：
-
-```bash
-cd scripts
-chmod +x benchmark_full.sh
-./benchmark_full.sh
-```
-
-脚本自动完成：
-- 服务健康检查
-- 预热（5 次）
-- 100 次请求统计 P50/P99/平均延迟
-- ApacheBench 压测 1000 次计算 QPS
-- 采集容器内存占用和镜像体积
-- 生成带时间戳的测试报告
-
-## 🛠️ 遇到的工程挑战
-
-| 挑战 | 解决方案 |
-| :--- | :--- |
-| ONNX IR 版本不兼容 | 导出时显式指定 `ir_version=9`，匹配 ONNX Runtime 1.15.1 |
-| Docker 构建时 PyTorch 下载超时 | 配置国内 PyPI 镜像（阿里云/清华源），合并 RUN 层减少磁盘占用 |
-| 磁盘空间不足导致镜像导出失败 | 扩容系统盘至 50GB，优化 Dockerfile 层合并 |
-| 容器内 OpenCV 动态库缺失 | 在运行阶段补全 `libopencv-dnn4.2` 等依赖 |
-| 预测类别错误（白鲸 vs 金毛犬） | 替换为标准顺序的 ImageNet 中文标签文件 |
-| 前端图表偶发消失 | 使用 `this.$nextTick` 确保 Canvas 销毁与重建时序 |
-
-## 📝 后续优化方向
-
-- [ ] 支持 GPU 推理（CUDAExecutionProvider）
-- [ ] 实现动态批处理提升吞吐
-- [ ] 集成 Prometheus + Grafana 监控
-- [ ] 评估 INT8 量化对精度和速度的影响
-
-
-
----
-
-**如果这个项目对你有帮助，请给一个 ⭐ Star 鼓励一下！**
+对照脚本交替请求两个后端，区分模型执行和 HTTP 耗时，报告均值、P50 和 P99。输出文件需使用新文件名。请记录 CPU、线程数和运行环境，再比较不同轮次。[旧版测试记录](scripts/benchmark_report_20260419_115443.txt) 使用早期部署和计时口径，不与当前结果合并。

@@ -6,9 +6,15 @@ import torchvision
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024
+
+@app.errorhandler(413)
+def too_large(_error):
+    return jsonify(error="Image exceeds 10 MiB"), 413
+
 
 print("Loading ResNet18 model...")
-model = torchvision.models.resnet18(pretrained=True)
+model = torchvision.models.resnet18(weights=torchvision.models.ResNet18_Weights.IMAGENET1K_V1)
 model.eval()
 
 print("Warming up...")
@@ -21,8 +27,13 @@ print("Model ready.")
 @app.route('/api/inference', methods=['POST'])
 def inference():
     img_data = request.get_data()
+    if not img_data:
+        return jsonify(error="Empty image"), 400
     np_arr = np.frombuffer(img_data, np.uint8)
-    img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    try:
+        img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    except cv2.error:
+        img = None
     
     if img is None:
         return jsonify({"error": "Invalid image"}), 400
@@ -46,18 +57,22 @@ def inference():
     time_us = int((end - start) * 1_000_000)
     
     output_np = output.numpy().flatten()
-    top5_indices = np.argsort(output_np)[-5:][::-1].tolist()
+    if output_np.size != 1000 or not np.isfinite(output_np).all():
+        return jsonify(error="Unexpected ResNet output"), 500
+    top5_indices = np.argsort(-output_np, kind="stable")[:5].tolist()
+    probabilities = torch.softmax(output.flatten(), dim=0)[top5_indices].tolist()
     top5_values = output_np[top5_indices].tolist()
     
     return jsonify({
         "top5_indices": top5_indices,
         "top5_values": top5_values,
+        "top5_probabilities": probabilities,
         "inference_time_us": time_us
     })
 
 @app.route('/health', methods=['GET'])
 def health():
-    return jsonify({"status": "ok"})
+    return jsonify(status="ok", model="ResNet18", runtime="PyTorch", classes=1000)
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=8081, threaded=True)
+    app.run(host='0.0.0.0', port=8081, threaded=False)

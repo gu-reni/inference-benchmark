@@ -3,6 +3,8 @@
 # 使用方法: chmod +x benchmark_full.sh && ./benchmark_full.sh
 
 set -e
+export LC_ALL=C
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 
 # -------------------- 配置 --------------------
 CPP_URL="http://localhost:8080/api/inference"
@@ -36,13 +38,7 @@ check_command awk gawk
 check_command bc bc
 check_command ab apache2-utils
 
-# JSON 解析器选择
-if command -v jq >/dev/null 2>&1; then
-    PARSE_CMD="jq -r '.inference_time_us'"
-else
-    info "jq 未安装，将使用 python3 解析 JSON"
-    PARSE_CMD="python3 -c \"import sys,json; print(json.load(sys.stdin)['inference_time_us'])\""
-fi
+check_command python3 python3
 
 # -------------------- 服务健康检查 --------------------
 info "检查服务健康状态..."
@@ -61,64 +57,22 @@ if [ ! -f "$TEST_IMAGE" ]; then
 fi
 info "测试图片: $TEST_IMAGE (大小: $(du -h "$TEST_IMAGE" | cut -f1))"
 
-# -------------------- 预热 --------------------
-info "预热中 (每个服务 $WARMUP 次)..."
-for i in $(seq 1 $WARMUP); do
-    curl -s -X POST -H "Content-Type: application/octet-stream" --data-binary "@$TEST_IMAGE" "$CPP_URL" > /dev/null &
-    curl -s -X POST -H "Content-Type: application/octet-stream" --data-binary "@$TEST_IMAGE" "$PYTHON_URL" > /dev/null &
-    wait
-done
-info "预热完成"
-
-# -------------------- 延迟数据采集 --------------------
-collect_latency() {
-    local url=$1
-    local output_file=$2
-    > "$output_file"
-    for i in $(seq 1 $REQUESTS); do
-        curl -s -X POST -H "Content-Type: application/octet-stream" --data-binary "@$TEST_IMAGE" "$url" \
-            --max-time "$TIMEOUT" | eval "$PARSE_CMD" >> "$output_file"
-        printf "\r  采集进度: %3d / %d" $i $REQUESTS
-    done
-    echo ""
-}
-
-info "采集 C++ 延迟数据 ($REQUESTS 次)..."
-collect_latency "$CPP_URL" cpp_latency_us.txt
-
-info "采集 Python 延迟数据 ($REQUESTS 次)..."
-collect_latency "$PYTHON_URL" python_latency_us.txt
-
-# 转换并计算统计数据（返回 p50 p99 avg 三个值）
-calc_stats() {
-    local file=$1
-    awk '{print $1/1000}' "$file" | sort -n | awk '
-    BEGIN { count=0; sum=0 }
-    {
-        a[++count]=$1;
-        sum+=$1;
-    }
-    END {
-        if (count==0) exit;
-        p50=a[int(count*0.50)];
-        p99=a[int(count*0.99)];
-        avg=sum/count;
-        printf "%.2f %.2f %.2f", p50, p99, avg;
-    }'
-}
-
-cpp_stats_raw=$(calc_stats cpp_latency_us.txt)
-python_stats_raw=$(calc_stats python_latency_us.txt)
-
-cpp_p50=$(echo "$cpp_stats_raw" | awk '{print $1}')
-cpp_p99=$(echo "$cpp_stats_raw" | awk '{print $2}')
-cpp_avg=$(echo "$cpp_stats_raw" | awk '{print $3}')
-python_p50=$(echo "$python_stats_raw" | awk '{print $1}')
-python_p99=$(echo "$python_stats_raw" | awk '{print $2}')
-python_avg=$(echo "$python_stats_raw" | awk '{print $3}')
-
-info "C++  延迟统计: P50: ${cpp_p50} ms, P99: ${cpp_p99} ms, Avg: ${cpp_avg} ms"
-info "Python延迟统计: P50: ${python_p50} ms, P99: ${python_p99} ms, Avg: ${python_avg} ms"
+# 保存原始样本，校验两端输出，通过后才进入吞吐量测试
+stamp=$(date +%Y%m%d_%H%M%S)_$$
+samples="latency_$stamp.json"
+python3 "$SCRIPT_DIR/compare.py" "$TEST_IMAGE" --cpp "$CPP_URL" --python "$PYTHON_URL" \
+    --count "$REQUESTS" --warmup "$WARMUP" --timeout "$TIMEOUT" --output "$samples"
+stats=$(python3 - "$samples" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)["stats"]
+for kind in ("inference", "http"):
+    for name in ("cpp", "python"):
+        for field in ("p50_ms", "p99_ms", "mean_ms"):
+            print("%.2f" % data[name][kind][field], end=" ")
+PY
+)
+read -r cpp_p50 cpp_p99 cpp_avg python_p50 python_p99 python_avg c50 c99 cavg p50 p99 pavg <<< "$stats"
 
 # -------------------- 内存占用采集 --------------------
 info "采集容器内存占用..."
@@ -130,15 +84,24 @@ info "C++  内存: $cpp_mem"
 info "Python内存: $python_mem"
 
 # -------------------- QPS 吞吐量压测 --------------------
-info "使用 ab 压测 C++ 服务 (${AB_REQUESTS}请求, ${AB_CONCURRENCY}并发)..."
-cpp_ab_out=$(ab -n $AB_REQUESTS -c $AB_CONCURRENCY -p "$TEST_IMAGE" -T 'application/octet-stream' "$CPP_URL" 2>&1)
-cpp_qps=$(echo "$cpp_ab_out" | grep "Requests per second" | awk '{print $4}')
-[ -z "$cpp_qps" ] && cpp_qps="N/A"
-
-info "使用 ab 压测 Python 服务 (${AB_REQUESTS}请求, ${AB_CONCURRENCY}并发)..."
-python_ab_out=$(ab -n $AB_REQUESTS -c $AB_CONCURRENCY -p "$TEST_IMAGE" -T 'application/octet-stream' "$PYTHON_URL" 2>&1)
-python_qps=$(echo "$python_ab_out" | grep "Requests per second" | awk '{print $4}')
-[ -z "$python_qps" ] && python_qps="N/A"
+measure_qps() {
+    local output
+    # 不同预测耗时的 JSON 字节数可能不同，-l 允许可变响应长度。
+    output=$(ab -l -s "$TIMEOUT" -n "$AB_REQUESTS" -c "$AB_CONCURRENCY" -p "$TEST_IMAGE" \
+        -T 'application/octet-stream' "$1" 2>&1) || { echo "$output" >&2; return 1; }
+    printf '%s\n' "$output" > "ab_${2}_$stamp.txt"
+    printf '%s\n' "$output" | awk -v expected="$AB_REQUESTS" '
+        /^Complete requests:/ {done_count=$3}
+        /^Failed requests:/ {failed=$3; found=1}
+        /^Non-2xx responses:/ {errors=$3}
+        /^Requests per second:/ {qps=$4}
+        END {
+            if (!found || done_count!=expected || failed!=0 || errors+0!=0 || qps+0<=0) exit 1
+            print qps
+        }'
+}
+cpp_qps=$(measure_qps "$CPP_URL" cpp) || error "C++ 压测失败，请检查 ab 日志"
+python_qps=$(measure_qps "$PYTHON_URL" python) || error "Python 压测失败，请检查 ab 日志"
 
 info "C++  QPS: $cpp_qps"
 info "Python QPS: $python_qps"
@@ -173,7 +136,7 @@ else
 fi
 
 # -------------------- 生成报告 --------------------
-REPORT_FILE="benchmark_report_$(date +%Y%m%d_%H%M%S).txt"
+REPORT_FILE="benchmark_report_$stamp.txt"
 {
     echo "=============================================="
     echo "        推理服务性能测试报告"
@@ -188,10 +151,14 @@ REPORT_FILE="benchmark_report_$(date +%Y%m%d_%H%M%S).txt"
     echo "操作系统: $os_version"
     echo "Docker:   $docker_ver"
     echo ""
-    echo "----------------- 延迟 (毫秒) -----------------"
+    echo "----------------- 模型推理耗时 (毫秒) -----------------"
     echo "C++  : P50: ${cpp_p50} ms, P99: ${cpp_p99} ms, Avg: ${cpp_avg} ms"
     echo "Python: P50: ${python_p50} ms, P99: ${python_p99} ms, Avg: ${python_avg} ms"
     echo ""
+    echo "----------------- HTTP 端到端耗时 (毫秒) -----------------"
+    echo "C++   P50 $c50  P99 $c99  平均 $cavg"
+    echo "Python P50 $p50  P99 $p99  平均 $pavg"
+    echo "Top-5 类别顺序和分数容差校验通过，原始样本见 $samples"
     echo "----------------- 内存占用 -----------------"
     echo "C++  : $cpp_mem"
     echo "Python: $python_mem"
@@ -210,6 +177,3 @@ REPORT_FILE="benchmark_report_$(date +%Y%m%d_%H%M%S).txt"
 } | tee "$REPORT_FILE"
 
 info "报告已保存至: $REPORT_FILE"
-
-# -------------------- 清理临时文件 --------------------
-rm -f cpp_latency_us.txt python_latency_us.txt
