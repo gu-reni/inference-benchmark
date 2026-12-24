@@ -23,6 +23,12 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 class Checks(unittest.TestCase):
+    def test_phase_validation(self):
+        for bad in (None, {}, {"model": 999, "decode": 1, "preprocess": 1, "postprocess": 2},
+                    {"model": 1000, "decode": 1, "preprocess": -1, "postprocess": 2}):
+            with self.assertRaisesRegex(ValueError, "invalid stage timings"):
+                self.run_pair(timings_us=bad)
+
     @classmethod
     def setUpClass(cls):
         cls.server = HTTPServer(("127.0.0.1", 0), Fixture)

@@ -6,7 +6,11 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./models:/app/models
+      - ./models:/app/models:ro
+      - ./frontend/public/sample.jpg:/app/sample.jpg:ro
+    environment:
+      DEMO_SAMPLE: /app/sample.jpg
+      ORT_INTRA_THREADS: "2"
     networks:
       - inference-net
     restart: unless-stopped
@@ -17,6 +21,12 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8081:8081"
+    volumes:
+      - ./frontend/public/sample.jpg:/app/sample.jpg:ro
+    environment:
+      DEMO_SAMPLE: /app/sample.jpg
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
     networks:
       - inference-net
     restart: unless-stopped

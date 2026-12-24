@@ -67,6 +67,13 @@ def test_page(browser, url, image, output):
     delta = max(abs(a-b) for a, b in zip(left["prob"], right["prob"]))
     assert delta < 1e-4, delta
     print("Top-5", left["indices"], "max abs probability difference", delta)
+    for row in (left, right):
+        phases = row["phases"]
+        assert len(phases) == 5 and all(v >= 0 for v in phases.values())
+        assert phases["model"] == row["model"]
+        assert abs(sum(phases.values()) - row["total"]) < 1
+    page.locator(".profile summary").click()
+    expect(page.locator(".phaseRow")).to_have_count(5)
     for name, width, height in (("ai", 1280, 920), ("ai-mobile", 390, 844)):
         page.set_viewport_size({"width": width, "height": height})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -80,14 +87,24 @@ def test_page(browser, url, image, output):
     expect(page.locator(".pair")).to_have_count(5, timeout=30000)
     expect(page.locator(".export")).to_be_disabled()
     page.unroute("**/api/python/inference")
-    page.locator(".primary").click()
+    successful = []
+    page.on("request", lambda r: successful.append(r.url) if r.url.endswith("/api/cpp/inference") else None)
+    page.locator(".retry").click()
     expect(page.locator(".export")).to_be_enabled(timeout=34000)
+    assert not successful, "successful backend was posted twice"
+    expect(page.locator(".summary")).to_contain_text("单侧重试")
     page.get_by_text("移除", exact=True).click()
     expect(page.locator(".primary")).to_have_text("试用示例")
     expect(page.locator(".primary")).to_be_enabled()
     expect(page.locator(".export")).to_be_disabled()
     expect(page.locator(".pair")).to_have_count(0)
-    print("PASS: upload, errors, export, responsive, partial failure, retry, reset")
+    example_calls = []
+    page.on("request", lambda r: example_calls.append(r.post_data_buffer) if r.url.endswith("?example=1") else None)
+    page.locator(".primary").click()
+    expect(page.locator(".export")).to_be_enabled(timeout=35000)
+    assert len(example_calls) == 2 and not any(example_calls)
+    expect(page.locator(".foot")).to_contain_text("两端类别与排序一致")
+    print("PASS: upload, errors, export, responsive, single-side retry, reset, server-side example")
 
 
 if __name__ == "__main__":

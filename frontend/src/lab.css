@@ -127,3 +127,18 @@ body:has(#bench[open]){overflow:hidden}
  nav strong{font-size:16px;gap:6px}
  #reportButton{margin-right:8px;padding:6px}
 }
+.retry{font-size:13px;margin-left:10px;color:var(--blue);padding:6px 10px;border-radius:7px;background:#eef1ff}
+.retry:hover{background:#dee4ff}
+.profile{margin-top:14px;border-top:1px solid var(--line);font-size:13px}
+.profile summary{color:#3744bb;padding-top:13px;cursor:pointer;font-weight:600}
+.profile summary small{float:right;color:var(--mute);font-weight:400}
+.profile summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.phaseHead,.phaseRow{display:grid;grid-template-columns:1fr 1.5fr 1.5fr;gap:12px;align-items:center}
+.phaseHead{font-size:12px;color:var(--mute);margin:16px 0 8px}
+.phaseHead b{text-align:right;font-weight:600}
+.phaseRow{margin:7px 0}
+.phaseRow div{position:relative;padding:4px 6px;text-align:right;border-radius:5px;background:#f6f7fb;isolation:isolate}
+.phaseRow i{position:absolute;inset:0 auto 0 0;border-left:2px solid var(--accent);background:var(--light);border-radius:4px;z-index:-1}
+.phaseRow code{font-size:13px;font-weight:600}
+.profile p{font-size:12px;line-height:1.7;color:var(--mute);margin:11px 0 0}
+@media(max-width:440px){.phaseHead,.phaseRow{grid-template-columns:62px 1.3fr 1fr;gap:5px}.phaseHead,.phaseRow,.phaseRow code{font-size:12px}.phaseHead b{font-size:11px}}

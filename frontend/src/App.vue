@@ -5,6 +5,31 @@ import './lab.css'
 const engines = [{id:'cpp',name:'ONNX Runtime',lang:'C++'}, {id:'python',name:'PyTorch',lang:'Python'}]
 const source=ref(null), image=ref(''), labels=ref([]), input=ref(null)
 const active=ref(false), dragging=ref(false), warning=ref(''), rows=ref({}), metric=ref('model')
+const stages=[
+  {key:'decode',label:'解码'}, {key:'preprocess',label:'预处理'},
+  {key:'model',label:'模型计算'}, {key:'postprocess',label:'后处理'},
+  {key:'other',label:'其他耗时'}
+]
+const retried=ref(false)
+const hasProfile=computed(()=>engines.every(e=>rows.value[e.id]?.phases))
+function share(id,key){
+  const max=Math.max(...engines.map(e=>rows.value[e.id].phases[key]))
+  return max ? rows.value[id].phases[key]/max*100 : 0
+}
+function profile(timings,us,total){
+  if(timings===undefined)return null
+  const parts={}
+  let sum=0
+  for(const {key} of stages.slice(0,4)){
+    const value=timings?.[key]
+    if(!Number.isSafeInteger(value)||value<0)throw Error('推理阶段计时异常')
+    parts[key]=value/1000
+    sum+=parts[key]
+  }
+  if(timings.model!==us || sum>total+1)throw Error('计时区间不一致')
+  parts.other=Math.max(0,total-sum)
+  return parts
+}
 const base = new URL('./',location.href)
 fetch(new URL('imagenet_classes.json', base)).then(r=>r.json()).then(v=>{if(Array.isArray(v)) labels.value=v}).catch(()=>{})
 const longest=computed(()=>Math.max(0.001,...Object.values(rows.value).map(v=>v[metric.value]||0)))
@@ -13,6 +38,7 @@ const match=computed(()=>ready.value && rows.value.cpp.indices.every((v,i)=>v===
 const gap=computed(()=>match.value ? Math.max(...rows.value.cpp.prob.map((v,i)=>Math.abs(v-rows.value.python.prob[i]))) : null)
 const title=computed(()=>{
   if (!ready.value) return active.value?'正在对比':'等待两端结果'
+  if (retried.value) return '含单侧重试，两端采样时间不同'
   if (!match.value) return '两端分类顺序有差异'
   const diff=rows.value.python[metric.value]-rows.value.cpp[metric.value]
   return Math.abs(diff)<.01?'两端耗时接近':(diff>0?'ONNX Runtime':'PyTorch')+' 本次少用 '+Math.abs(diff).toFixed(2)+' ms'
@@ -65,25 +91,35 @@ async function demo(){
     if(id===selection)warning.value='示例暂时不可用，请选择本地图片。'
   }finally{loadingExample.value=false}
 }
-async function run(){
+async function run(only=null){
   if(active.value || !source.value)return
-  const req=new AbortController();current=req;active.value=true;rows.value={}
-  const file=source.value.file
+  const req=new AbortController();current=req;active.value=true
+  retried.value=!!only
+  if(only)delete rows.value[only]
+  else rows.value={}
+  const {file,example}=source.value
   const timer=setTimeout(()=>req.abort(),30000)
   try{
-    await Promise.all(engines.map(async e=>{
+    await Promise.all(engines.filter(e=>!only||e.id===only).map(async e=>{
       const start=performance.now()
       try{
-        const r=await fetch(new URL('api/'+e.id+'/inference',base),{
-          method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,signal:req.signal})
+        const endpoint=new URL('api/'+e.id+'/inference',base)
+        const post=demo=>fetch(demo?endpoint.href+'?example=1':endpoint.href,{
+          method:'POST',headers:{'Content-Type':'application/octet-stream'},body:demo?null:file,signal:req.signal})
+        let direct=example
+        let r=await post(direct)
+        if(direct&&r.status===400){
+          direct=false
+          r=await post(false)
+        }
         if(!r.ok)throw Error(r.status===429?'请求较多，请稍后重试':r.status===413?'图片过大':r.status===400?'无法识别图片':'服务错误 '+r.status)
         const text=await r.text(),total=performance.now()-start
-        const {top5_indices:indices,top5_probabilities:prob,inference_time_us:us}=JSON.parse(text)
+        const {top5_indices:indices,top5_probabilities:prob,inference_time_us:us,timings_us}=JSON.parse(text)
         if(!Number.isFinite(us)||us<0||!Array.isArray(indices)||indices.length!==5||
           new Set(indices).size!==5||indices.some(x=>!Number.isInteger(x)||x<0||x>999)||
           !Array.isArray(prob)||prob.length!==5||prob.some(x=>!Number.isFinite(x)||x<0||x>1)||
           prob.reduce((a,b)=>a+b,0)>1.00001)throw Error('响应格式不匹配，请检查后端版本')
-        if(current===req)rows.value[e.id]={model:us/1000,total,indices,prob}
+        if(current===req)rows.value[e.id]={input:direct?'server-example':'upload',model:us/1000,total,indices,prob,phases:profile(timings_us,us,total)}
       }catch(err){
         if(current===req)rows.value[e.id]={error:req.signal.aborted?'请求超时，请重试':err instanceof TypeError?'网络连接失败':err instanceof SyntaxError?'服务未返回 JSON':err.message}
       }
@@ -92,7 +128,7 @@ async function run(){
 }
 function cancel(){current?.abort();current=null;active.value=false;rows.value={}}
 function download(){
-  const data={image:source.value.file.name,units:'ms',model:'ResNet18',maxTop5ProbabilityDelta:gap.value,results:rows.value}
+  const data={singleSideRetry:retried.value,image:source.value.file.name,units:'ms',model:'ResNet18',maxTop5ProbabilityDelta:gap.value,results:rows.value}
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
   a.download='resnet18-results.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
@@ -166,9 +202,23 @@ async function showReport(){
       <div class="engine" v-for="e in engines" :key="e.id" :class="e.id">
         <div class="line"><i></i><b>{{e.name}}</b><code>{{e.lang}}</code><strong>{{rows[e.id]?.[metric]?.toFixed(2)??'—'}} <small>ms</small></strong></div>
         <div class="track" :class="{busy:active&&!rows[e.id]}"><div :style="{width:((rows[e.id]?.[metric]||0)/longest*100)+'%'}"></div></div>
-        <p v-if="rows[e.id]?.error" class="error" role="alert">{{rows[e.id].error}}</p>
+        <div v-if="rows[e.id]?.error" class="error" role="alert"><span>{{rows[e.id].error}}</span>
+          <button v-if="!active" class="retry" @click="run(e.id)">重试 {{e.name}}</button>
+        </div>
       </div>
-      <div class="summary" aria-live="polite"><b v-if="ready||active">{{title}}</b>{{metric==='model'?'仅统计模型前向计算，不含预处理。':'包含图片传输、服务排队与推理时间。'}}</div>
+      <div class="summary" aria-live="polite"><b v-if="ready||active">{{title}}</b>{{metric==='model'?'仅统计模型前向计算，不含预处理。':ready&&engines.every(e=>rows[e.id].input==='server-example')?'示例由服务端读取，计时不含下载预览图。':'包含图片传输、服务排队与推理时间。'}}</div>
+      <details v-if="hasProfile" class="profile">
+        <summary>处理耗时明细 <small>毫秒 · ms</small></summary>
+        <div class="phaseHead"><span>处理阶段</span><b>ONNX Runtime</b><b>PyTorch</b></div>
+        <div v-for="stage in stages" :key="stage.key" class="phaseRow">
+          <span>{{stage.label}}</span>
+          <div v-for="e in engines" :key="e.id" :class="e.id">
+            <i aria-hidden="true" :style="{width:share(e.id,stage.key)+'%'}"></i>
+            <code>{{rows[e.id].phases[stage.key].toFixed(3)}}</code>
+          </div>
+        </div>
+        <p>每行按该阶段较慢的一端对齐。其他耗时为端到端减去四个服务端阶段，包含传输、排队和序列化。</p>
+      </details>
     </section>
     <section class="results"><h2><svg  width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16h17M9 15v-4m5 4V5m5 10V8"/></svg>分类结果 <small>Top 5</small>
       <button class="export" :disabled="!ready" @click="download"><svg  width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>导出 JSON</button></h2>
@@ -217,7 +267,7 @@ async function showReport(){
     </div>
     <p class="benchSub">{{scope==='inference'?'模型耗时只计前向计算。':'本机 HTTP 包括请求传输、预处理、推理与响应读取。'}}P95 表示 100 次测量中至少 95 次耗时不超过该值。数值越低越快。</p>
     <div class="accuracy"><b>100 / 100 轮 Top‑5 排序一致</b><span>最大概率绝对差 {{report.max_probability_delta.toExponential(2)}}</span></div>
-    <p class="benchSub">各预热 {{report.warmup}} 次，再交替先后顺序串行测量，每轮间隔 {{report.interval_s}} 秒。两端 CPU 配额均为 0.8 核。结果仅代表这张图和本次部署，不能推算公网吞吐量。</p>
+    <p class="benchSub">各预热 {{report.warmup}} 次，再交替先后顺序串行测量，每轮间隔 {{report.interval_s}} 秒。两端 CPU 配额均为 0.8 核。ONNX 使用双线程，关闭空转等待。结果仅代表这张图和本次部署，不能推算公网吞吐量。</p>
     <div class="benchBottom"><span>ONNX Runtime 1.15.1 · PyTorch 2.4.1 CPU</span><a :href="reportUrl" download="resnet18-100.json">下载原始样本 ↓</a></div>
   </template>
 </dialog>

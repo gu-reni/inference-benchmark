@@ -12,7 +12,8 @@ class InferenceEngine {
 public:
     explicit InferenceEngine(const std::string& model_path);
     ~InferenceEngine() = default;
-    Classification infer(const cv::Mat& img);
+    struct Profile { long long preprocess_us=0, postprocess_us=0; };
+    Classification infer(const cv::Mat& img, Profile* profile=nullptr);
 
 private:
     Ort::Env env{nullptr};

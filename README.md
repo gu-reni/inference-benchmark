@@ -1,10 +1,10 @@
 # ResNet18 · 双后端推理对比
 
-[在线体验](https://project.djz.asia/inference/) · [对照测试脚本](scripts/compare.py) · [前端交互测试](scripts/check_ui.py)
+[耗时明细和调优过程](docs/profiling.md) · [在线体验](https://project.djz.asia/inference/) · [对照测试脚本](scripts/compare.py) · [前端交互测试](scripts/check_ui.py)
 
-上传同一张图，分别调用 C++ / ONNX Runtime 与 Python / PyTorch。先核对 Top‑5 类别、顺序和概率差，再比较模型计算耗时和用户实际等待时间。页面可导出本次结果，单侧失败时可单独重试。
+上传同一张图，分别调用 C++ / ONNX Runtime 与 Python / PyTorch。先核对 Top‑5 类别、顺序和概率差，再比较模型计算耗时和用户实际等待时间。页面可展开处理阶段、导出结果和单独重试失败的后端。点击「试用示例」时，两个服务从本地读取相同的固定样本进行推理，无需浏览器将示例图上传两次。
 
-![示例图片在两套推理服务的对照结果](docs/preview.png)
+![示例图片在两套推理服务的对照结果](docs/profile.png)
 
 ## 请求路径与计时
 
@@ -15,22 +15,22 @@
 | [C++17](cpp-backend/src/inference_engine.cpp) | OpenCV、ONNX Runtime 1.15.1、ResNet18 ONNX | 模型执行耗时 |
 | [Python](python-backend/app.py) | OpenCV、PyTorch、ResNet18 ImageNet V1 | 模型执行耗时 |
 
-框架、运行时和 HTTP 服务栈都不同，差异不能单独归因于编程语言。页面的一次测量不代表吞吐量。示例图片在一次联调中得到相同的前五个类别索引 `[258, 270, 261, 259, 257]`，最大概率绝对差约 `1.01 × 10⁻⁶`。这只验证该样本，两端的整体准确率仍需数据集评估。
+框架、运行时和 HTTP 服务栈都不同，差异不能单独归因于编程语言。页面的一次测量不代表吞吐量。示例图片在一次联调中得到相同的前五个类别索引 `[258, 270, 261, 259, 257]`，最大概率绝对差约 `8.94 × 10⁻⁷`。这只验证该样本，两端的整体准确率仍需数据集评估。
 
 ## 100 轮推理实验
 
-点击在线页面右上角的“基准报告”可切换模型耗时与本机 HTTP 耗时。[报告截图](docs/benchmark.png) · [100 组逐请求记录](frontend/public/resnet18-100.json)
+点击在线页面右上角的“基准报告”可切换模型耗时与本机 HTTP 耗时。[报告截图](docs/profile-report.png) · [100 组逐请求记录](frontend/public/resnet18-100.json)
 
 在同一台 2 vCPU 的 Linux x86‑64 服务器上分别运行 ONNX Runtime 1.15.1 和 PyTorch 2.4.1 CPU。两端 CPU 配额均为 0.8 核。客户端通过回环地址直连后端。固定仓库中的 sample.jpg，串行请求，各预热 5 次，之后交替先后顺序测量 100 对，轮间等待 0.5 秒。单位为毫秒，分位数采用 nearest-rank。
 
 | 计时区间 | 部署 | P50 | P95 | P99 | 均值 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 模型前向计算 | C++ / ONNX Runtime | 18.67 | 33.24 | 62.42 | 21.45 |
-| 模型前向计算 | Python / PyTorch | 82.63 | 109.09 | 124.93 | 85.69 |
-| 本机 HTTP | C++ / ONNX Runtime | 40.59 | 54.54 | 92.87 | 44.08 |
-| 本机 HTTP | Python / PyTorch | 128.94 | 163.78 | 176.88 | 130.58 |
+| 模型前向计算 | C++ / ONNX Runtime | 20.75 | 34.16 | 38.71 | 21.99 |
+| 模型前向计算 | Python / PyTorch | 72.63 | 94.83 | 108.87 | 76.28 |
+| 本机 HTTP | C++ / ONNX Runtime | 43.02 | 57.13 | 65.17 | 44.78 |
+| 本机 HTTP | Python / PyTorch | 120.30 | 151.28 | 215.28 | 124.79 |
 
-100 对请求中两端的 Top‑5 顺序均一致，最大概率绝对差约为 1.01 × 10⁻⁶。脚本分别校验原始分数、归一化概率与类别顺序，任意一对校验失败即停止。100 轮只用了同一张图，不能评估准确率。P99 是第 99 个有序观测值，尾延迟仍需更多轮次验证。
+100 对请求中两端的 Top‑5 顺序均一致，最大概率绝对差约为 8.94 × 10⁻⁷。脚本分别校验原始分数、归一化概率与类别顺序，任意一对校验失败即停止。100 轮只用了同一张图，不能评估准确率。P99 是第 99 个有序观测值，尾延迟仍需更多轮次验证。
 
 在线报告保存了当次部署的快照。仓库的 Python 构建依赖指定 PyTorch 2.6.0，和当次云端版本不同。下列本地命令复用测试方法，重新生成的结果应单独保存。
 
@@ -51,6 +51,7 @@ docker compose logs -f python-backend
 
 ```bash
 python3 scripts/test_compare.py
+python3 scripts/check_inputs.py
 g++ -std=c++17 cpp-backend/tests/classification.cpp -o /tmp/test-classification
 /tmp/test-classification
 python3 scripts/compare.py frontend/public/sample.jpg --warmup 5 --count 100 --interval 0.5 --output run-01.json

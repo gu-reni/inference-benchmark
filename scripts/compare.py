@@ -47,7 +47,15 @@ def sample(url, image, timeout):
         raise ValueError(f"{url}: invalid Top-5")
     if type(latency) is not int or latency <= 0:
         raise ValueError(f"{url}: invalid inference_time_us")
-    return {"inference_us": latency, "http_us": elapsed, "indices": indices, "values": values, "probabilities": probs}
+    row = {"inference_us": latency, "http_us": elapsed, "indices": indices, "values": values, "probabilities": probs}
+    if "timings_us" in data:
+        phases = data["timings_us"]
+        if (not isinstance(phases, dict) or set(phases) != {"decode", "preprocess", "model", "postprocess"}
+                or any(type(v) is not int or v < 0 for v in phases.values())
+                or phases["model"] != latency or sum(phases.values()) > elapsed):
+            raise ValueError(f"{url}: invalid stage timings")
+        row["timings_us"] = phases
+    return row
 
 
 def compare(cpp, python, image, count=100, warmup=5, timeout=10, interval=0):
@@ -78,6 +86,12 @@ def compare(cpp, python, image, count=100, warmup=5, timeout=10, interval=0):
             time.sleep(interval)
     stats = {name: {kind: summarize([r[name][kind+"_us"] for r in rows])
                     for kind in ("inference", "http")} for name, _ in endpoints}
+    if all("timings_us" in r[name] for name, _ in endpoints for r in rows):
+        for name, _ in endpoints:
+            stats[name]["phases"] = {
+                phase: summarize([r[name]["timings_us"][phase] for r in rows])
+                for phase in ("decode", "preprocess", "model", "postprocess")
+            }
     return {"schema": 2, "started_utc": started, "image_bytes": len(image),
             "interval_s": interval, "timeout_s": timeout, "concurrency": 1,
             "max_probability_delta": max(row["max_probability_delta"] for row in rows),
@@ -104,7 +118,8 @@ if __name__ == "__main__":
         with args.output.open("x", encoding="utf-8") as out:
             json.dump(report, out, indent=2, allow_nan=False)
         for name, metrics in report["stats"].items():
-            for kind, item in metrics.items():
+            for kind in ("inference", "http"):
+                item = metrics[kind]
                 print(f"{name} {kind}: P50 {item['p50_ms']:.2f} ms, "
                       f"P95 {item['p95_ms']:.2f} ms, P99 {item['p99_ms']:.2f} ms, mean {item['mean_ms']:.2f} ms")
     except (ValueError, OSError) as exc:
